@@ -41,6 +41,14 @@ fi
 rm -f "$TMPFILES_FILE"
 rm -rf "$SOCKET_DIR"
 
+# Actualización automática al arranque (instalar_autoactualizacion_linux.sh).
+if [[ -f /etc/systemd/system/biblioteca-kiosko-actualizar.service ]]; then
+    systemctl disable biblioteca-kiosko-actualizar 2>/dev/null || true
+    rm -f /etc/systemd/system/biblioteca-kiosko-actualizar.service /etc/biblioteca-kiosko-actualizar.env
+    systemctl daemon-reload
+    echo "Actualización automática al arranque eliminada."
+fi
+
 # La UI que siga abierta en una sesión gráfica.
 pkill -f "$PREFIX/venv/bin/python main.py" 2>/dev/null || true
 
