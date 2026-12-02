@@ -124,8 +124,10 @@ jobs:
       - name: Smoke test del binario empaquetado
         working-directory: cliente
         run: |
-          QT_QPA_PLATFORM=offscreen timeout 5 ./dist/biblioteca-kiosko/biblioteca-kiosko
-          codigo=$?
+          # "|| codigo=$?": el paso corre con bash -e, y sin esto el 124
+          # esperado de timeout aborta el paso antes de poder evaluarlo.
+          codigo=0
+          QT_QPA_PLATFORM=offscreen timeout 5 ./dist/biblioteca-kiosko/biblioteca-kiosko || codigo=$?
           if [ "$codigo" -ne 124 ]; then
             echo "El binario terminó solo (código $codigo) antes de que timeout lo matara;" >&2
             echo "se esperaba que siguiera corriendo (es un kiosko de pantalla completa)." >&2
