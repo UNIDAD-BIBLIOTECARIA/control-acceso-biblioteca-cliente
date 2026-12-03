@@ -124,9 +124,11 @@ El daemon de sincronización lee lo pendiente de ambas tablas, lo envía al serv
 ## Capa de red (`network/`)
 
 - **`client.py`**: `hay_conexion(timeout=5)` — `GET /health`, chequeo previo antes de cualquier sincronización.
-- **`estudiantes.py`**: `obtener_estudiante(carnet)` (`GET /estudiantes/{carnet}`), `registrar_estudiante(datos)` (`POST /estudiantes`, acepta 200/201/409 como éxito), `actualizar_estudiante(carnet, datos)` (`PUT /estudiantes/{carnet}`).
+- **`estudiantes.py`**: `obtener_estudiante(carnet)` (`GET /estudiantes/{carnet}`), `registrar_estudiante(datos)` (`POST /estudiantes`, acepta 200/201/409 como éxito), `actualizar_estudiante(carnet, datos)` (`PUT /estudiantes/{carnet}`), `obtener_catalogo()` (`GET /estudiantes/catalogo`).
 - **`hardware.py`**: `enviar_hardware(pc_id, payload)` (`POST /pcs/{pc_id}/hardware`), devuelve el JSON de respuesta (incluye `ultimo_mantenimiento`) o `None` si falla.
 - **`sesiones.py`**: `enviar_estado(payload)` (`POST /estado`, heartbeat de sesión activa) y `enviar_sesiones(payload)` (`POST /sync`, batch de sesiones cerradas pendientes).
+
+- **`payloads.py`**: único lugar donde se arman los cuerpos JSON (`estudiante`, `estado`, `sesion`/`sync`, `hardware`). Copia solo los campos que define el servidor y manda `null` en vez de `""` en los opcionales (la caché guarda `""` donde el servidor tenía NULL). `tests/test_contrato_api.py` intercepta `requests` y valida cada llamada de `network/` (ruta, método, headers y cuerpo, en modo estricto) contra el `openapi.json` del servidor: en CI el de `main` (`OPENAPI_SERVIDOR`), en local el del repo vecino si está clonado al lado; si no lo encuentra, se salta.
 
 Todas las funciones de red capturan cualquier excepción y devuelven `None`/`False` en caso de fallo, sin propagar errores — esto hace trivial el patrón de reintento en el siguiente ciclo del daemon correspondiente.
 

@@ -1,7 +1,17 @@
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
+
+# core/config.py (que importan network/ y sync/) lee config.ini y crea .pc_id
+# en DATA_DIR al importarse: en los tests, un directorio temporal en vez de los
+# datos reales del kiosko o del desarrollador. Con una key fija, network/ manda
+# los headers de kiosko igual que en producción (tests/test_contrato_api.py).
+os.environ.setdefault("BIBLIOTECA_DATA_DIR", tempfile.mkdtemp(prefix="biblioteca-tests-"))
+os.environ.setdefault("BIBLIOTECA_KIOSK_KEY", "clave-de-prueba-solo-para-tests")
+os.environ.setdefault("BIBLIOTECA_PC_NOMBRE", "PC-TEST")
 
 # Los módulos de la app se importan como paquetes de nivel superior
 # (`from db.sesiones import ...`, no `from cliente.db...`), así que hace

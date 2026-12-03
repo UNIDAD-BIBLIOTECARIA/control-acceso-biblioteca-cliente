@@ -1,6 +1,7 @@
 import requests
 from core.config import KIOSK_API_KEY, PC_ID, SERVER_URL, VERIFY_TLS
 
+from network import payloads
 from network.errores import CarnetYaRegistrado, ServidorNoDisponible
 
 _HEADERS = {"X-Kiosk-Key": KIOSK_API_KEY, "X-PC-Id": PC_ID} if KIOSK_API_KEY else {}
@@ -39,7 +40,7 @@ def registrar_estudiante(datos: dict) -> bool:
     Lanza CarnetYaRegistrado si el carnet ya existía: no es un éxito, porque
     la ficha del servidor no tiene por qué coincidir con `datos`."""
     try:
-        r = requests.post(f"{SERVER_URL}/estudiantes", json=datos, headers=_HEADERS, timeout=8, verify=VERIFY_TLS)
+        r = requests.post(f"{SERVER_URL}/estudiantes", json=payloads.estudiante(datos), headers=_HEADERS, timeout=8, verify=VERIFY_TLS)
     except Exception:
         return False
     if r.status_code == 409:
@@ -49,7 +50,7 @@ def registrar_estudiante(datos: dict) -> bool:
 
 def actualizar_estudiante(carnet: str, datos: dict) -> bool:
     try:
-        r = requests.put(f"{SERVER_URL}/estudiantes/{carnet}", json=datos, headers=_HEADERS, timeout=8, verify=VERIFY_TLS)
+        r = requests.put(f"{SERVER_URL}/estudiantes/{carnet}", json=payloads.estudiante(datos), headers=_HEADERS, timeout=8, verify=VERIFY_TLS)
         return r.status_code in (200, 201)
     except Exception:
         return False

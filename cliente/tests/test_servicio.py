@@ -133,7 +133,9 @@ def test_registrar_estudiante_nuevo(db_temporal):
 
     assert resultado == {"estudiante": ESTUDIANTE, "estado": "sincronizado"}
     enviado = red.registrados[0]
-    assert enviado["carnet"] == "AB12345" and enviado["id"] and enviado["fecha_registro"]
+    assert enviado["carnet"] == "AB12345" and enviado["fecha_registro"]
+    # El servidor no define `id` en Estudiante (ver tests/test_contrato_api.py).
+    assert "id" not in enviado
     assert buscar_estudiante_cache("AB12345")["sincronizado"] == 1
 
 

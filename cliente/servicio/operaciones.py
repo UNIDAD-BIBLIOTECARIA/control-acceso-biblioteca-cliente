@@ -188,7 +188,7 @@ class ServicioKiosko:
         elif self._buscar(carnet):
             raise ErrorOperacion("carnet_duplicado", "este carnet ya está registrado")
 
-        envio = {**est, "id": str(uuid.uuid4()), "fecha_registro": now_sv().date().isoformat()}
+        envio = {**est, "fecha_registro": now_sv().date().isoformat()}
         if self._red.hay_conexion():
             if modo == "actualizar":
                 ok = self._red.actualizar_estudiante(carnet, envio)

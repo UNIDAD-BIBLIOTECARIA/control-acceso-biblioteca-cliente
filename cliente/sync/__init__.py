@@ -13,6 +13,7 @@ from db.cifrado import seudonimo
 from db.estudiantes import buscar_estudiante_cache
 from db.sesiones import marcar_rechazada, marcar_sincronizado, obtener_pendientes
 from network import estudiantes as red_estudiantes
+from network import payloads
 from network.client import hay_conexion
 from network.sesiones import enviar_estado, enviar_sesiones
 
@@ -63,30 +64,14 @@ def _ejecutar_ciclo():
     # El estado va antes que los estudiantes pendientes: el servidor solo
     # acepta que un kiosko edite la ficha del estudiante con sesión activa en
     # esa PC, y lo sabe por este heartbeat.
-    estado_actual = estado_mod.get_estado()
-    enviar_estado({
-        "pc_id": PC_ID,
-        "pc_nombre": PC_NOMBRE,
-        "sesion_activa": estado_actual["activa"],
-        "carnet": estado_actual["carnet"],
-        "nombre": estado_actual["nombre"],
-        "hora_inicio": estado_actual["hora_inicio"],
-        "carrera": estado_actual["carrera"],
-        "facultad": estado_actual["facultad"],
-        "sexo": estado_actual["sexo"],
-        "fecha_nacimiento": estado_actual["fecha_nacimiento"],
-    })
+    enviar_estado(payloads.estado(PC_ID, PC_NOMBRE, estado_mod.get_estado()))
 
     _sincronizar_estudiantes_pendientes()
     _refrescar_catalogo()
 
     resultado = enviar_por_lotes(
         obtener_lote=lambda n: [_enriquecer(s) for s in obtener_pendientes(limite=n)],
-        enviar=lambda sesiones: enviar_sesiones({
-            "pc_id": PC_ID,
-            "pc_nombre": PC_NOMBRE,
-            "sesiones": sesiones,
-        }),
+        enviar=lambda sesiones: enviar_sesiones(payloads.sync(PC_ID, PC_NOMBRE, sesiones)),
         marcar_enviadas=marcar_sincronizado,
         marcar_rechazadas=_marcar_rechazadas,
     )
@@ -99,16 +84,7 @@ def _ejecutar_ciclo():
 
 
 def _enriquecer(s: dict) -> dict:
-    sesion = dict(s)
-    if s["carnet"]:
-        est = buscar_estudiante_cache(s["carnet"])
-        if est:
-            sesion["nombre"] = est.get("nombre")
-            sesion["carrera"] = est.get("carrera")
-            sesion["facultad"] = est.get("facultad")
-            sesion["sexo"] = est.get("sexo")
-            sesion["fecha_nacimiento"] = est.get("fecha_nacimiento")
-    return sesion
+    return payloads.sesion(s, buscar_estudiante_cache(s["carnet"]) if s["carnet"] else None)
 
 
 def _marcar_rechazadas(ids: list):
