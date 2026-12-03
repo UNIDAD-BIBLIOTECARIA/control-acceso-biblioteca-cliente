@@ -44,7 +44,6 @@ if _RUTA is None or not _RUTA.exists():
 
 import requests  # noqa: E402
 from core.config import PC_ID, SERVER_URL  # noqa: E402
-from network import client as red_client  # noqa: E402
 from network import estudiantes as red_estudiantes  # noqa: E402
 from network import hardware as red_hardware  # noqa: E402
 from network import payloads  # noqa: E402
@@ -143,22 +142,26 @@ class _Respuesta:
 
 @pytest.fixture
 def enviados(monkeypatch):
-    """Intercepta requests.get/post/put y guarda (método, url, headers, json)."""
+    """Intercepta `requests.Session.send`, que recibe el request ya preparado (con los
+    headers de la sesión de network/http.py incluidos), y guarda (método, url,
+    headers, cuerpo)."""
     lista = []
 
-    def falso(metodo):
-        def llamar(url, json=None, headers=None, **_):
-            lista.append((metodo, url, headers, json))
-            return _Respuesta()
-        return llamar
+    def send(self, preparado, **_):
+        cuerpo = json.loads(preparado.body) if preparado.body else None
+        lista.append((preparado.method, preparado.url, dict(preparado.headers), cuerpo))
+        return _Respuesta()
 
-    for metodo in ("get", "post", "put"):
-        monkeypatch.setattr(requests, metodo, falso(metodo.upper()))
+    monkeypatch.setattr(requests.Session, "send", send)
     return lista
 
 
 def _validar_todo(contrato, enviados):
     assert enviados, "no se envió ningún request"
+    for _metodo, _url, headers, _cuerpo in enviados:
+        # Las rutas de kiosko declaran estos headers como opcionales (también
+        # aceptan JWT de admin), así que el contrato no los exige: se comprueba acá.
+        assert headers.get("X-Kiosk-Key") and headers.get("X-PC-Id") == PC_ID
     errores = [e for metodo, url, headers, cuerpo in enviados for e in contrato.validar(metodo, url, headers, cuerpo)]
     assert not errores, "\n".join(errores)
 
@@ -200,11 +203,6 @@ FILA_SESION = {
 
 
 # ── Tests ──────────────────────────────────────────────────────────────────
-
-def test_health(contrato, enviados):
-    red_client.hay_conexion()
-    _validar_todo(contrato, enviados)
-
 
 def test_consultas_de_estudiante_y_catalogo(contrato, enviados):
     red_estudiantes.obtener_estudiante("AB12345")

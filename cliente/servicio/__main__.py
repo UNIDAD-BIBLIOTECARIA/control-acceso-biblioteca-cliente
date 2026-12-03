@@ -16,7 +16,6 @@ from core.ipc import ruta_socket
 from core.rutas import DATA_DIR
 from db import init_db
 from hardware.agent import iniciar as iniciar_hardware_agent
-from network.client import hay_conexion
 from network.estudiantes import actualizar_estudiante, obtener_estudiante, registrar_estudiante
 from sync import forzar_sync
 from sync import iniciar as iniciar_sync
@@ -53,7 +52,6 @@ def main():
         admin_pin_hash=ADMIN_PIN_HASH,
         bloquear_atajos=BLOQUEAR_ATAJOS_ESCRITORIO,
         red=SimpleNamespace(
-            hay_conexion=hay_conexion,
             obtener_estudiante=obtener_estudiante,
             registrar_estudiante=registrar_estudiante,
             actualizar_estudiante=actualizar_estudiante,

@@ -24,7 +24,7 @@ from db.cifrado import seudonimo
 from db.estudiantes import buscar_estudiante_cache, guardar_estudiante_cache, guardar_estudiante_del_servidor
 from db.pin_admin import guardar_estado_pin, obtener_estado_pin
 from db.sesiones import actualizar_hora_fin, guardar_sesion
-from network.errores import CarnetYaRegistrado, ServidorNoDisponible
+from network.errores import CarnetYaRegistrado, ServidorNoDisponible, SinConexion
 
 log = logging.getLogger("servicio")
 
@@ -91,9 +91,10 @@ class ServicioKiosko:
         red,
         forzar_sync: Callable[[], None],
     ):
-        """`red` expone hay_conexion(), obtener_estudiante(carnet),
-        registrar_estudiante(datos) y actualizar_estudiante(carnet, datos),
-        con el mismo contrato que network/ (ver servicio/__main__.py)."""
+        """`red` expone obtener_estudiante(carnet), registrar_estudiante(datos)
+        y actualizar_estudiante(carnet, datos), con el mismo contrato que
+        network/estudiantes.py (ver servicio/__main__.py): sin ping previo, las
+        tres lanzan SinConexion si no hay red."""
         self._pc_id = pc_id
         self._duracion_sesion_ms = duracion_sesion_ms
         self._admin_pin_hash = admin_pin_hash
@@ -120,20 +121,21 @@ class ServicioKiosko:
         return guardado[0] if guardado else CATALOGO_RESPALDO
 
     def _buscar(self, carnet: str) -> dict | None:
-        """Caché local primero; si no está y hay conexión, el servidor (y se
-        cachea la respuesta para la próxima vez o para cuando no haya red).
+        """Caché local primero; si no está, el servidor (y se cachea la
+        respuesta para la próxima vez o para cuando no haya red). Sin red
+        devuelve None: el kiosko permite registrar sin conexión.
 
-        Si hay conexión pero el servidor no contesta (timeout, 429, 5xx) se
-        lanza "servidor_no_disponible" en vez de devolver None: un «no
-        existe» falso llevaba al estudiante a registrar de nuevo un carnet
-        que ya estaba en el servidor."""
+        Si se llega al servidor pero no contesta (timeout, 429, 5xx) se lanza
+        "servidor_no_disponible" en vez de devolver None: un «no existe» falso
+        llevaba al estudiante a registrar de nuevo un carnet que ya estaba en
+        el servidor."""
         est = buscar_estudiante_cache(carnet)
         if est:
             return est
-        if not self._red.hay_conexion():
-            return None
         try:
             datos = self._red.obtener_estudiante(carnet)
+        except SinConexion:
+            return None
         except ServidorNoDisponible as exc:
             log.warning("No se pudo consultar el carnet %s en el servidor: %s", seudonimo(carnet), exc)
             raise ErrorOperacion("servidor_no_disponible", "no se pudo consultar el servidor") from exc
@@ -189,7 +191,7 @@ class ServicioKiosko:
             raise ErrorOperacion("carnet_duplicado", "este carnet ya está registrado")
 
         envio = {**est, "fecha_registro": now_sv().date().isoformat()}
-        if self._red.hay_conexion():
+        try:
             if modo == "actualizar":
                 ok = self._red.actualizar_estudiante(carnet, envio)
             else:
@@ -201,7 +203,7 @@ class ServicioKiosko:
                     reemplazar_con_ficha_del_servidor(self._red, carnet)
                     raise ErrorOperacion("carnet_duplicado", "este carnet ya está registrado") from None
             estado = "sincronizado" if ok else "pendiente_error"
-        else:
+        except SinConexion:
             estado = "pendiente_sin_conexion"
 
         if estado == "sincronizado":

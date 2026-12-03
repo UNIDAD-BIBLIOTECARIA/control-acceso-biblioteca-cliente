@@ -124,20 +124,20 @@ El daemon de sincronización lee lo pendiente de ambas tablas, lo envía al serv
 
 ## Capa de red (`network/`)
 
-- **`client.py`**: `hay_conexion(timeout=5)` — `GET /health` al servidor, usado como chequeo previo antes de cualquier sincronización.
+- **`http.py`**: único punto de salida HTTP: URL base, headers de la PC (`X-Kiosk-Key`/`X-PC-Id`), TLS (`VERIFY_TLS`) y timeouts. Usa una `requests.Session` por hilo, así el hilo de sync y el agente de hardware reutilizan su conexión TCP+TLS entre requests. `pedir()` lanza `SinConexion` si no se llega al servidor (sin red, DNS, conexión rechazada o timeout al conectar) y `ServidorNoDisponible` si se llega pero no hay respuesta usable; no hay ping previo a `/health`: cada operación se intenta y el fallo se maneja ahí.
 - **`estudiantes.py`**: `obtener_estudiante(carnet)` (`GET /estudiantes/{carnet}`), `registrar_estudiante(datos)` (`POST /estudiantes`, acepta 200/201/409 como éxito), `actualizar_estudiante(carnet, datos)` (`PUT /estudiantes/{carnet}`).
 - **`hardware.py`**: `enviar_hardware(pc_id, payload)` (`POST /pcs/{pc_id}/hardware`), devuelve el JSON de respuesta del servidor (incluye `ultimo_mantenimiento`) o `None` si falla.
 - **`sesiones.py`**: `enviar_estado(payload)` (`POST /estado`, heartbeat de sesión activa) y `enviar_sesiones(payload)` (`POST /sync`, batch de sesiones cerradas pendientes).
 
-Todas las funciones de red capturan cualquier excepción y devuelven `None`/`False` en caso de fallo, sin propagar errores — esto hace trivial el patrón de reintento en el siguiente ciclo del daemon correspondiente.
+Cada función decide qué hacer con el fallo según lo que necesita quien la llama: `obtener_estudiante`, `registrar_estudiante`, `actualizar_estudiante` y `enviar_estado` dejan pasar `SinConexion` (el servicio la usa para el registro offline y el ciclo de sync para saltarse el resto); `obtener_catalogo`, `enviar_sesiones` y `enviar_hardware` devuelven `None` ante cualquier fallo y se reintentan en el siguiente ciclo.
 
 ## Sincronización general (`sync/__init__.py`)
 
 Hilo daemon que, cada `SYNC_INTERVAL` (default 30s), en cada ciclo:
-1. Verifica conexión (`hay_conexion()`); si no hay, salta el ciclo.
-2. Reenvía estudiantes pendientes de sincronizar (registros/actualizaciones hechos offline).
-3. Envía un heartbeat del estado actual de la sesión (`POST /estado`).
-4. Envía las sesiones cerradas pendientes (`POST /sync`), enriquecidas con datos del estudiante desde la caché; marca como sincronizado lo que el servidor confirma.
+1. Envía el heartbeat del estado actual de la sesión (`POST /estado`). Si no se llega al servidor (`SinConexion`), salta el resto del ciclo; no hay ping previo a `/health`.
+2. Reenvía estudiantes pendientes de sincronizar (registros/actualizaciones hechos offline); si la red se corta a mitad, deja el resto para el próximo ciclo.
+3. Refresca el catálogo de carreras (como mucho una vez por hora).
+4. Envía las sesiones cerradas pendientes (`POST /sync`), por lotes, enriquecidas con datos del estudiante desde la caché; marca como sincronizado lo que el servidor confirma.
 
 Loguea todo en `sync.log`. Expone `forzar_sync()`, invocado tras login, logout o actualización de datos, para no esperar el intervalo completo.
 

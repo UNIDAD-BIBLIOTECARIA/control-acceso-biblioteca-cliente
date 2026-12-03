@@ -19,7 +19,7 @@ import core.pin_hash as pin_hash
 import pytest
 from db.estudiantes import buscar_estudiante_cache, guardar_estudiante_cache, obtener_estudiantes_pendientes
 from db.sesiones import obtener_pendientes
-from network.errores import CarnetYaRegistrado, ServidorNoDisponible
+from network.errores import CarnetYaRegistrado, ServidorNoDisponible, SinConexion
 from servicio import servidor as servidor_mod
 from servicio.operaciones import PIN_ADMIN_MAX_INTENTOS, ErrorOperacion, ServicioKiosko
 from servicio.servidor import ServidorKiosko, despachar, peer_autorizado
@@ -36,8 +36,9 @@ ESTUDIANTE = {
 
 
 class RedFalsa:
-    """`caido`: hay conexión pero GET /estudiantes no contesta (timeout,
-    429, 5xx). `oculta`: carnets que el GET no ve pero el POST rechaza con
+    """`conectado=False`: no se llega al servidor, todo lanza SinConexion
+    (como network/, que ya no hace ping previo). `caido`: se llega pero GET
+    /estudiantes no contesta (timeout, 429, 5xx). `oculta`: carnets que el GET no ve pero el POST rechaza con
     409, como cuando otra PC los registra entre la consulta y el alta."""
 
     def __init__(self, conectado=True, en_servidor=None, acepta=True, caido=False, oculta=None):
@@ -50,16 +51,19 @@ class RedFalsa:
         self.registrados = []
         self.actualizados = []
 
-    def hay_conexion(self):
-        return self.conectado
+    def _red(self):
+        if not self.conectado:
+            raise SinConexion("sin red")
 
     def obtener_estudiante(self, carnet):
         self.consultas.append(carnet)
+        self._red()
         if self.caido:
             raise ServidorNoDisponible("HTTP 429")
         return self.en_servidor.get(carnet)
 
     def registrar_estudiante(self, datos):
+        self._red()
         self.registrados.append(datos)
         if datos["carnet"] in self.oculta:
             self.en_servidor[datos["carnet"]] = self.oculta.pop(datos["carnet"])
@@ -68,6 +72,7 @@ class RedFalsa:
         return self.acepta
 
     def actualizar_estudiante(self, carnet, datos):
+        self._red()
         self.actualizados.append((carnet, datos))
         return self.acepta
 
@@ -119,9 +124,11 @@ def test_buscar_consulta_al_servidor_y_cachea(db_temporal):
 
 
 def test_buscar_sin_conexion_ni_cache_devuelve_none(db_temporal):
+    # Sin ping previo se intenta la consulta; sin red, «no encontrado» (y el
+    # kiosko ofrece registrarse sin conexión), no "servidor_no_disponible".
     red = RedFalsa(conectado=False)
     assert _servicio(red).buscar_estudiante("AB12345") is None
-    assert red.consultas == []
+    assert red.consultas == ["AB12345"]
 
 
 # ── Registro y actualización ────────────────────────────────────────────
@@ -355,7 +362,7 @@ def test_despachar_rechaza_peticiones_no_previstas(db_temporal, peticion, error)
 
 def test_despachar_oculta_errores_internos(db_temporal):
     class Roto(RedFalsa):
-        def hay_conexion(self):
+        def obtener_estudiante(self, carnet):
             raise RuntimeError("detalle interno")
 
     respuesta = despachar(_servicio(Roto()), {"op": "buscar_estudiante", "args": {"carnet": "AB12345"}})

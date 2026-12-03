@@ -14,7 +14,7 @@ from db.estudiantes import buscar_estudiante_cache
 from db.sesiones import marcar_rechazada, marcar_sincronizado, obtener_pendientes
 from network import estudiantes as red_estudiantes
 from network import payloads
-from network.client import hay_conexion
+from network.errores import SinConexion
 from network.sesiones import enviar_estado, enviar_sesiones
 
 LOG_FILE = DATA_DIR / "sync.log"
@@ -57,14 +57,15 @@ def _refrescar_catalogo():
 
 
 def _ejecutar_ciclo():
-    if not hay_conexion():
+    # Sin ping previo a /health: el heartbeat es la primera llamada del ciclo y,
+    # si no se llega al servidor, corta el resto. Va antes que los estudiantes
+    # pendientes porque el servidor solo acepta que un kiosko edite la ficha del
+    # estudiante con sesión activa en esa PC, y lo sabe por este heartbeat.
+    try:
+        enviar_estado(payloads.estado(PC_ID, PC_NOMBRE, estado_mod.get_estado()))
+    except SinConexion:
         log.info("Sin conexión — skip")
         return
-
-    # El estado va antes que los estudiantes pendientes: el servidor solo
-    # acepta que un kiosko edite la ficha del estudiante con sesión activa en
-    # esa PC, y lo sabe por este heartbeat.
-    enviar_estado(payloads.estado(PC_ID, PC_NOMBRE, estado_mod.get_estado()))
 
     _sincronizar_estudiantes_pendientes()
     _refrescar_catalogo()

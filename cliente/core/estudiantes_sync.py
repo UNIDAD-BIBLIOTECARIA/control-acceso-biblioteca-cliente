@@ -17,7 +17,7 @@ from db.estudiantes import (
     marcar_estudiante_sincronizado,
     obtener_estudiantes_pendientes,
 )
-from network.errores import CarnetYaRegistrado, ServidorNoDisponible
+from network.errores import CarnetYaRegistrado, ServidorNoDisponible, SinConexion
 
 
 @dataclass
@@ -31,7 +31,8 @@ class ResultadoEstudiantes:
 def sincronizar_pendientes(red) -> ResultadoEstudiantes:
     """`red` expone obtener_estudiante, registrar_estudiante y
     actualizar_estudiante con el contrato de network/estudiantes.py. Lo que
-    no se pudo resolver queda pendiente para el próximo ciclo."""
+    no se pudo resolver queda pendiente para el próximo ciclo; si se corta la
+    red a mitad de camino, no se intenta con los que faltan."""
     pendientes = obtener_estudiantes_pendientes()
     resultado = ResultadoEstudiantes(pendientes=len(pendientes))
     for est in pendientes:
@@ -43,6 +44,8 @@ def sincronizar_pendientes(red) -> ResultadoEstudiantes:
                 ok = red.actualizar_estudiante(carnet, est) or red.registrar_estudiante(est)
             else:
                 ok = red.registrar_estudiante(est)
+        except SinConexion:
+            break
         except CarnetYaRegistrado:
             if reemplazar_con_ficha_del_servidor(red, carnet):
                 resultado.reemplazados.append(carnet)
