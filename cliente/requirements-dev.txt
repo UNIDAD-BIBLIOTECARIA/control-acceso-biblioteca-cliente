@@ -3,7 +3,7 @@
 # db/cifrado.py), el servicio y network/, no PyQt6, así que no hace falta
 # instalar Qt en CI. `requests` va con la misma versión que requirements.txt:
 # tests/test_contrato_api.py intercepta las llamadas reales de network/.
-pytest==9.1.1
+pytest==9.2.0
 cryptography==50.0.1
 requests==2.34.2
 jsonschema==4.26.0
