@@ -1,9 +1,10 @@
 import logging
 import os
 import threading
+from collections.abc import Callable
 from logging.handlers import RotatingFileHandler
 
-import core.estado as estado_mod
+from core.catalogo_sync import refrescar_catalogo
 from core.config import PC_ID, PC_NOMBRE, SERVER_URL, SYNC_INTERVAL
 from core.estudiantes_sync import sincronizar_pendientes
 from core.lotes_sync import enviar_por_lotes
@@ -12,10 +13,19 @@ from db.cifrado import seudonimo
 from db.estudiantes import buscar_estudiante_cache
 from db.sesiones import marcar_rechazada, marcar_sincronizado, obtener_pendientes
 from network import estudiantes as red_estudiantes
-from network.client import hay_conexion
+from network import payloads
+from network.errores import SinConexion
 from network.sesiones import enviar_estado, enviar_sesiones
 
 LOG_FILE = DATA_DIR / "sync.log"
+
+# Lo fija iniciar(): la sesión activa la conoce solo el servicio
+# (ServicioKiosko.estado_sesion). Antes de eso, o en los tests, no hay sesión.
+def _sin_sesion() -> dict:
+    return {"activa": False}
+
+
+_estado_sesion: Callable[[], dict] = _sin_sesion
 log = logging.getLogger("sync")
 log.setLevel(logging.INFO)
 log.propagate = False
@@ -47,37 +57,30 @@ def _sincronizar_estudiantes_pendientes():
     )
 
 
+def _refrescar_catalogo():
+    """Descarga el catálogo de carreras (como mucho una vez por hora, ver
+    core/catalogo_sync.py) para que el formulario de registro use el del servidor."""
+    if refrescar_catalogo(red_estudiantes.obtener_catalogo):
+        log.info("Catálogo de carreras actualizado desde el servidor")
+
+
 def _ejecutar_ciclo():
-    if not hay_conexion():
+    # Sin ping previo a /health: el heartbeat es la primera llamada del ciclo y,
+    # si no se llega al servidor, corta el resto. Va antes que los estudiantes
+    # pendientes porque el servidor solo acepta que un kiosko edite la ficha del
+    # estudiante con sesión activa en esa PC, y lo sabe por este heartbeat.
+    try:
+        enviar_estado(payloads.estado(PC_ID, PC_NOMBRE, _estado_sesion()))
+    except SinConexion:
         log.info("Sin conexión — skip")
         return
 
-    # El estado va antes que los estudiantes pendientes: el servidor solo
-    # acepta que un kiosko edite la ficha del estudiante con sesión activa en
-    # esa PC, y lo sabe por este heartbeat.
-    estado_actual = estado_mod.get_estado()
-    enviar_estado({
-        "pc_id": PC_ID,
-        "pc_nombre": PC_NOMBRE,
-        "sesion_activa": estado_actual["activa"],
-        "carnet": estado_actual["carnet"],
-        "nombre": estado_actual["nombre"],
-        "hora_inicio": estado_actual["hora_inicio"],
-        "carrera": estado_actual["carrera"],
-        "facultad": estado_actual["facultad"],
-        "sexo": estado_actual["sexo"],
-        "fecha_nacimiento": estado_actual["fecha_nacimiento"],
-    })
-
     _sincronizar_estudiantes_pendientes()
+    _refrescar_catalogo()
 
     resultado = enviar_por_lotes(
         obtener_lote=lambda n: [_enriquecer(s) for s in obtener_pendientes(limite=n)],
-        enviar=lambda sesiones: enviar_sesiones({
-            "pc_id": PC_ID,
-            "pc_nombre": PC_NOMBRE,
-            "sesiones": sesiones,
-        }),
+        enviar=lambda sesiones: enviar_sesiones(payloads.sync(PC_ID, PC_NOMBRE, sesiones)),
         marcar_enviadas=marcar_sincronizado,
         marcar_rechazadas=_marcar_rechazadas,
     )
@@ -90,16 +93,7 @@ def _ejecutar_ciclo():
 
 
 def _enriquecer(s: dict) -> dict:
-    sesion = dict(s)
-    if s["carnet"]:
-        est = buscar_estudiante_cache(s["carnet"])
-        if est:
-            sesion["nombre"] = est.get("nombre")
-            sesion["carrera"] = est.get("carrera")
-            sesion["facultad"] = est.get("facultad")
-            sesion["sexo"] = est.get("sexo")
-            sesion["fecha_nacimiento"] = est.get("fecha_nacimiento")
-    return sesion
+    return payloads.sesion(s, buscar_estudiante_cache(s["carnet"]) if s["carnet"] else None)
 
 
 def _marcar_rechazadas(ids: list):
@@ -122,7 +116,10 @@ def forzar_sync():
     _wake.set()
 
 
-def iniciar():
+def iniciar(estado_sesion: Callable[[], dict]):
+    """`estado_sesion` devuelve la sesión activa a reportar en cada heartbeat."""
+    global _estado_sesion
+    _estado_sesion = estado_sesion
     t = threading.Thread(target=_ciclo_sync, daemon=True, name="sync-worker")
     t.start()
     log.info(f"Sync daemon iniciado — intervalo {SYNC_INTERVAL}s → {SERVER_URL}")

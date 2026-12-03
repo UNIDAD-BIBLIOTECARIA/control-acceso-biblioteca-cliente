@@ -75,6 +75,12 @@ def init_db():
                 ultimo_mantenimiento_conocido TEXT
             );
 
+            CREATE TABLE IF NOT EXISTS catalogo_cache (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                datos TEXT NOT NULL,
+                guardado_en REAL NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS pin_admin_lockout (
                 pc_id TEXT PRIMARY KEY,
                 intentos_fallidos INTEGER NOT NULL DEFAULT 0,

@@ -32,7 +32,6 @@ cliente/
 │   ├── rutas.py              # BASE_DIR (código) y DATA_DIR (datos: config.ini, base local, clave, logs)
 │   ├── ipc.py                # protocolo UI ↔ servicio y ruta del socket
 │   ├── tiempo.py             # zona horaria y now_sv()
-│   ├── estado.py             # estado en memoria de la sesión activa
 │   └── bloqueo_escritorio.py  # deshabilita atajos de GNOME (best-effort)
 ├── db/                      # acceso a SQLite local
 │   ├── connection.py, schema.py, estudiantes.py, hardware.py, sesiones.py
@@ -70,7 +69,7 @@ El kiosko son **dos procesos**, pensados para correr con **usuarios del sistema 
 
 Así el estudiante no puede leer la API key, descifrar la caché ni leer la base aunque salga del kiosko (navegador con `file://`, un gestor de archivos...): esos archivos pertenecen a otro usuario. Separar los procesos solo protege si además los usuarios son distintos y los datos viven fuera del alcance del usuario de la sesión (`BIBLIOTECA_DATA_DIR` con permisos `700`).
 
-**Protocolo** (`core/ipc.py`): una petición JSON por conexión (`{"op": ..., "args": {...}}`) y una respuesta JSON, con un límite de 64 KiB por mensaje. Operaciones disponibles (`servicio/servidor.py::OPERACIONES`): `info`, `buscar_estudiante`, `guardar_estudiante`, `abrir_sesion`, `cerrar_sesion`, `estado_pin_admin`, `verificar_pin_admin`. No hay operaciones genéricas para leer la base ni la configuración.
+**Protocolo** (`core/ipc.py`): una petición JSON por conexión (`{"op": ..., "args": {...}}`) y una respuesta JSON, con un límite de 64 KiB por mensaje. Operaciones disponibles (`servicio/servidor.py::OPERACIONES`): `info`, `catalogo`, `buscar_estudiante`, `guardar_estudiante`, `abrir_sesion`, `cerrar_sesion`, `estado_pin_admin`, `verificar_pin_admin`. No hay operaciones genéricas para leer la base ni la configuración.
 
 **Controles del servicio sobre lo que pide la UI**, que se trata como entrada no confiable:
 - Solo acepta conexiones del propio usuario del servicio o de miembros del grupo `[servicio] grupo_ui` (por defecto `kiosko-ui`), según las credenciales que da el kernel (`SO_PEERCRED`). El socket se crea con modo `0660`.
@@ -101,6 +100,7 @@ Tres tablas SQLite, con migraciones idempotentes que corren en cada arranque:
 |---|---|---|
 | `sesiones_pendientes` | `id` (PK, uuid), `pc_id`, `carnet` (nullable → modo invitado), `hora_inicio`, `hora_fin`, `fecha`, `sincronizado`, `timestamp_sync` | Cola de sesiones de uso a enviar al servidor vía `/sync` |
 | `estudiantes_cache` | `carnet` (PK), `nombre`, `carrera`, `facultad`, `fecha_nacimiento`, `sexo`, `sincronizado`, `pendiente_modo` (`"crear"`/`"actualizar"`) | Caché local de estudiantes consultados o registrados sin conexión |
+| `catalogo_cache` | `id` (PK, siempre 1), `datos` (JSON facultad → carreras), `guardado_en` (epoch) | Último catálogo de carreras descargado de `GET /estudiantes/catalogo` |
 | `hardware_local` | `pc_id` (PK), `horas_acumuladas`, `ultimo_heartbeat`, `ultimo_mantenimiento_conocido` | Acumulador de horas de encendido de esta PC |
 
 Migraciones destacadas: `_migrar_carnet_nullable` (reconstruye `sesiones_pendientes` si `carnet` aún tiene la vieja restricción `NOT NULL`, necesaria para el modo invitado) y `_migrar_estudiantes_pendientes` (añade columnas `sincronizado`/`pendiente_modo` si faltan).
@@ -122,20 +122,22 @@ El daemon de sincronización lee lo pendiente de ambas tablas, lo envía al serv
 
 ## Capa de red (`network/`)
 
-- **`client.py`**: `hay_conexion(timeout=5)` — `GET /health`, chequeo previo antes de cualquier sincronización.
-- **`estudiantes.py`**: `obtener_estudiante(carnet)` (`GET /estudiantes/{carnet}`), `registrar_estudiante(datos)` (`POST /estudiantes`, acepta 200/201/409 como éxito), `actualizar_estudiante(carnet, datos)` (`PUT /estudiantes/{carnet}`).
+- **`http.py`**: único punto de salida HTTP: URL base, headers de la PC (`X-Kiosk-Key`/`X-PC-Id`), TLS (`VERIFY_TLS`) y timeouts. Usa una `requests.Session` por hilo, así el hilo de sync y el agente de hardware reutilizan su conexión TCP+TLS entre requests. `pedir()` lanza `SinConexion` si no se llega al servidor (sin red, DNS, conexión rechazada o timeout al conectar) y `ServidorNoDisponible` si se llega pero no hay respuesta usable; no hay ping previo a `/health`: cada operación se intenta y el fallo se maneja ahí.
+- **`estudiantes.py`**: `obtener_estudiante(carnet)` (`GET /estudiantes/{carnet}`), `registrar_estudiante(datos)` (`POST /estudiantes`, acepta 200/201/409 como éxito), `actualizar_estudiante(carnet, datos)` (`PUT /estudiantes/{carnet}`), `obtener_catalogo()` (`GET /estudiantes/catalogo`).
 - **`hardware.py`**: `enviar_hardware(pc_id, payload)` (`POST /pcs/{pc_id}/hardware`), devuelve el JSON de respuesta (incluye `ultimo_mantenimiento`) o `None` si falla.
 - **`sesiones.py`**: `enviar_estado(payload)` (`POST /estado`, heartbeat de sesión activa) y `enviar_sesiones(payload)` (`POST /sync`, batch de sesiones cerradas pendientes).
 
-Todas las funciones de red capturan cualquier excepción y devuelven `None`/`False` en caso de fallo, sin propagar errores — esto hace trivial el patrón de reintento en el siguiente ciclo del daemon correspondiente.
+- **`payloads.py`**: único lugar donde se arman los cuerpos JSON (`estudiante`, `estado`, `sesion`/`sync`, `hardware`). Copia solo los campos que define el servidor y manda `null` en vez de `""` en los opcionales (la caché guarda `""` donde el servidor tenía NULL). `tests/test_contrato_api.py` intercepta `requests` y valida cada llamada de `network/` (ruta, método, headers y cuerpo, en modo estricto) contra el `openapi.json` del servidor: en CI el de `main` (`OPENAPI_SERVIDOR`), en local el del repo vecino si está clonado al lado; si no lo encuentra, se salta.
+
+Cada función decide qué hacer con el fallo según lo que necesita quien la llama: `obtener_estudiante`, `registrar_estudiante`, `actualizar_estudiante` y `enviar_estado` dejan pasar `SinConexion` (el servicio la usa para el registro offline y el ciclo de sync para saltarse el resto); `obtener_catalogo`, `enviar_sesiones` y `enviar_hardware` devuelven `None` ante cualquier fallo y se reintentan en el siguiente ciclo.
 
 ## Sincronización general (`sync/__init__.py`)
 
 Hilo daemon que, cada `SYNC_INTERVAL` (default 30s), en cada ciclo:
-1. Verifica conexión (`hay_conexion()`); si no hay, salta el ciclo.
-2. Reenvía estudiantes pendientes de sincronizar (registros/actualizaciones hechos offline).
-3. Envía un heartbeat del estado actual de la sesión (`POST /estado`).
-4. Envía las sesiones cerradas pendientes (`POST /sync`), enriquecidas con datos del estudiante desde la caché; marca como sincronizado lo que el servidor confirma.
+1. Envía el heartbeat del estado actual de la sesión (`POST /estado`). Si no se llega al servidor (`SinConexion`), salta el resto del ciclo; no hay ping previo a `/health`.
+2. Reenvía estudiantes pendientes de sincronizar (registros/actualizaciones hechos offline); si la red se corta a mitad, deja el resto para el próximo ciclo.
+3. Refresca el catálogo de carreras (como mucho una vez por hora).
+4. Envía las sesiones cerradas pendientes (`POST /sync`), por lotes, enriquecidas con datos del estudiante desde la caché; marca como sincronizado lo que el servidor confirma.
 
 Loguea todo en `sync.log`. Expone `forzar_sync()`, invocado tras login, logout o actualización de datos, para no esperar el intervalo completo.
 
@@ -150,7 +152,7 @@ Loguea todo en `sync.log`. Expone `forzar_sync()`, invocado tras login, logout o
 - **Tolerancia a fallos de red**: cualquier excepción en la capa `network/` se traga y los datos quedan marcados como pendientes en SQLite, reintentándose automáticamente en el siguiente ciclo del daemon de sync, sin intervención del usuario.
 - **Modo invitado**: si el sector elegido no es "Estudiante", no se piden datos personales; la sesión se guarda con `carnet=None`. Requiere la migración `_migrar_carnet_nullable` en bases de datos creadas antes de que existiera este modo.
 - **Logs**: el servicio escribe `servicio.log`, `sync.log` y `hardware.log` en `DATA_DIR` (regenerables, no versionados en git), con rotación (1 MB × 3 copias cada uno). En lugar del carnet registran un seudónimo (`est-…`, HMAC con la clave de `db_key.bin`, ver `db/cifrado.py::seudonimo`): es estable dentro de la misma PC, así que se puede seguir a un estudiante en el log, pero no revela el carnet. La UI solo escribe en stderr, sin carnets, porque su cuenta la comparten todos los estudiantes; `BIBLIOTECA_UI_LOG=<ruta>` activa además un archivo para desarrollo.
-- Los estilos y el catálogo de sedes/facultades/carreras en `ui/registro.py` replican la identidad visual y la oferta académica real de la UES (Facultad Multidisciplinaria de Oriente).
+- Los estilos de `ui/registro.py` replican la identidad visual de la UES (Facultad Multidisciplinaria de Oriente). El catálogo de sedes/facultades/carreras viene del servidor (`GET /estudiantes/catalogo`): el servicio lo descarga como mucho una vez por hora en el ciclo de sync (`core/catalogo_sync.py`), lo guarda en la tabla `catalogo_cache` y se lo entrega a la UI con la operación `catalogo`. La copia embebida en `core/catalogo.py` solo se usa si el kiosko nunca pudo descargarlo; para agregar o renombrar una carrera alcanza con cambiar el servidor.
 
 ## Mapa del código (`.codebase-memory/`)
 

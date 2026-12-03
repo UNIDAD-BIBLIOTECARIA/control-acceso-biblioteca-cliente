@@ -14,12 +14,11 @@ import socket
 import stat
 import threading
 
-import core.estado as estado_mod
 import core.pin_hash as pin_hash
 import pytest
 from db.estudiantes import buscar_estudiante_cache, guardar_estudiante_cache, obtener_estudiantes_pendientes
 from db.sesiones import obtener_pendientes
-from network.errores import CarnetYaRegistrado, ServidorNoDisponible
+from network.errores import CarnetYaRegistrado, ServidorNoDisponible, SinConexion
 from servicio import servidor as servidor_mod
 from servicio.operaciones import PIN_ADMIN_MAX_INTENTOS, ErrorOperacion, ServicioKiosko
 from servicio.servidor import ServidorKiosko, despachar, peer_autorizado
@@ -36,8 +35,9 @@ ESTUDIANTE = {
 
 
 class RedFalsa:
-    """`caido`: hay conexión pero GET /estudiantes no contesta (timeout,
-    429, 5xx). `oculta`: carnets que el GET no ve pero el POST rechaza con
+    """`conectado=False`: no se llega al servidor, todo lanza SinConexion
+    (como network/, que ya no hace ping previo). `caido`: se llega pero GET
+    /estudiantes no contesta (timeout, 429, 5xx). `oculta`: carnets que el GET no ve pero el POST rechaza con
     409, como cuando otra PC los registra entre la consulta y el alta."""
 
     def __init__(self, conectado=True, en_servidor=None, acepta=True, caido=False, oculta=None):
@@ -50,16 +50,19 @@ class RedFalsa:
         self.registrados = []
         self.actualizados = []
 
-    def hay_conexion(self):
-        return self.conectado
+    def _red(self):
+        if not self.conectado:
+            raise SinConexion("sin red")
 
     def obtener_estudiante(self, carnet):
         self.consultas.append(carnet)
+        self._red()
         if self.caido:
             raise ServidorNoDisponible("HTTP 429")
         return self.en_servidor.get(carnet)
 
     def registrar_estudiante(self, datos):
+        self._red()
         self.registrados.append(datos)
         if datos["carnet"] in self.oculta:
             self.en_servidor[datos["carnet"]] = self.oculta.pop(datos["carnet"])
@@ -68,15 +71,9 @@ class RedFalsa:
         return self.acepta
 
     def actualizar_estudiante(self, carnet, datos):
+        self._red()
         self.actualizados.append((carnet, datos))
         return self.acepta
-
-
-@pytest.fixture(autouse=True)
-def _estado_limpio():
-    estado_mod.set_sesion_inactiva()
-    yield
-    estado_mod.set_sesion_inactiva()
 
 
 @pytest.fixture
@@ -119,9 +116,11 @@ def test_buscar_consulta_al_servidor_y_cachea(db_temporal):
 
 
 def test_buscar_sin_conexion_ni_cache_devuelve_none(db_temporal):
+    # Sin ping previo se intenta la consulta; sin red, «no encontrado» (y el
+    # kiosko ofrece registrarse sin conexión), no "servidor_no_disponible".
     red = RedFalsa(conectado=False)
     assert _servicio(red).buscar_estudiante("AB12345") is None
-    assert red.consultas == []
+    assert red.consultas == ["AB12345"]
 
 
 # ── Registro y actualización ────────────────────────────────────────────
@@ -133,7 +132,9 @@ def test_registrar_estudiante_nuevo(db_temporal):
 
     assert resultado == {"estudiante": ESTUDIANTE, "estado": "sincronizado"}
     enviado = red.registrados[0]
-    assert enviado["carnet"] == "AB12345" and enviado["id"] and enviado["fecha_registro"]
+    assert enviado["carnet"] == "AB12345" and enviado["fecha_registro"]
+    # El servidor no define `id` en Estudiante (ver tests/test_contrato_api.py).
+    assert "id" not in enviado
     assert buscar_estudiante_cache("AB12345")["sincronizado"] == 1
 
 
@@ -230,7 +231,7 @@ def test_actualizar_datos_propios_refresca_el_estado_de_la_sesion(db_temporal):
 
     assert resultado["estado"] == "sincronizado"
     assert red.actualizados[0][0] == "AB12345"
-    assert estado_mod.get_estado()["nombre"] == "Ana María Pérez"
+    assert srv.estado_sesion()["nombre"] == "Ana María Pérez"
     assert syncs
 
 
@@ -240,20 +241,22 @@ def test_actualizar_datos_propios_refresca_el_estado_de_la_sesion(db_temporal):
 def test_abrir_sesion_usa_los_datos_de_la_cache_y_el_pc_id_del_servicio(db_temporal):
     guardar_estudiante_cache(ESTUDIANTE)
 
-    sesion = _servicio().abrir_sesion(carnet="AB12345")
+    srv = _servicio()
+    sesion = srv.abrir_sesion(carnet="AB12345")
 
     assert sesion["estudiante"] == ESTUDIANTE
     assert sesion["duracion_sesion_ms"] == 3_600_000
-    estado = estado_mod.get_estado()
+    estado = srv.estado_sesion()
     assert estado["activa"] and estado["carnet"] == "AB12345" and estado["nombre"] == "Ana Pérez"
     assert estado["hora_inicio"] == sesion["hora_inicio"]
 
 
 def test_abrir_sesion_con_carnet_no_registrado_se_rechaza(db_temporal):
+    srv = _servicio()
     with pytest.raises(ErrorOperacion) as exc:
-        _servicio().abrir_sesion(carnet="AB12345")
+        srv.abrir_sesion(carnet="AB12345")
     assert exc.value.codigo == "carnet_no_encontrado"
-    assert not estado_mod.get_estado()["activa"]
+    assert not srv.estado_sesion()["activa"]
 
 
 @pytest.mark.parametrize("args", [{}, {"carnet": "AB12345", "sector": "Docente"}, {"sector": ""}])
@@ -264,10 +267,11 @@ def test_abrir_sesion_exige_carnet_o_sector(db_temporal, args):
 
 
 def test_sesion_de_invitado(db_temporal):
-    sesion = _servicio().abrir_sesion(sector="Docente")
+    srv = _servicio()
+    sesion = srv.abrir_sesion(sector="Docente")
 
     assert sesion["estudiante"] is None
-    estado = estado_mod.get_estado()
+    estado = srv.estado_sesion()
     assert estado["activa"] and estado["carnet"] is None and estado["nombre"] == "Docente"
 
 
@@ -293,7 +297,7 @@ def test_cerrar_sesion_registra_hora_fin_y_sincroniza(db_temporal):
     pendientes = obtener_pendientes()
     assert [p["id"] for p in pendientes] == [sesion["sesion_id"]]
     assert pendientes[0]["pc_id"] == "PC-TEST" and pendientes[0]["hora_fin"]
-    assert not estado_mod.get_estado()["activa"]
+    assert not srv.estado_sesion()["activa"]
     assert syncs
     assert srv.cerrar_sesion() == {"cerrada": False}
 
@@ -353,7 +357,7 @@ def test_despachar_rechaza_peticiones_no_previstas(db_temporal, peticion, error)
 
 def test_despachar_oculta_errores_internos(db_temporal):
     class Roto(RedFalsa):
-        def hay_conexion(self):
+        def obtener_estudiante(self, carnet):
             raise RuntimeError("detalle interno")
 
     respuesta = despachar(_servicio(Roto()), {"op": "buscar_estudiante", "args": {"carnet": "AB12345"}})

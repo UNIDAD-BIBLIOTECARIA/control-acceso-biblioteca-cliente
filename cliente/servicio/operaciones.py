@@ -12,18 +12,18 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from datetime import date
 
-import core.estado as estado_mod
+from core.catalogo import CATALOGO_RESPALDO
 from core.estudiantes_sync import reemplazar_con_ficha_del_servidor
 from core.pin_hash import es_hash_legacy, verificar_pin
 from core.tiempo import now_sv
 from core.validacion import carnet_valido, normalizar_carnet
+from db.catalogo import obtener_catalogo
 from db.cifrado import seudonimo
 from db.estudiantes import buscar_estudiante_cache, guardar_estudiante_cache, guardar_estudiante_del_servidor
 from db.pin_admin import guardar_estado_pin, obtener_estado_pin
 from db.sesiones import actualizar_hora_fin, guardar_sesion
-from network.errores import CarnetYaRegistrado, ServidorNoDisponible
+from network.errores import CarnetYaRegistrado, ServidorNoDisponible, SinConexion
 
 log = logging.getLogger("servicio")
 
@@ -90,9 +90,10 @@ class ServicioKiosko:
         red,
         forzar_sync: Callable[[], None],
     ):
-        """`red` expone hay_conexion(), obtener_estudiante(carnet),
-        registrar_estudiante(datos) y actualizar_estudiante(carnet, datos),
-        con el mismo contrato que network/ (ver servicio/__main__.py)."""
+        """`red` expone obtener_estudiante(carnet), registrar_estudiante(datos)
+        y actualizar_estudiante(carnet, datos), con el mismo contrato que
+        network/estudiantes.py (ver servicio/__main__.py): sin ping previo, las
+        tres lanzan SinConexion si no hay red."""
         self._pc_id = pc_id
         self._duracion_sesion_ms = duracion_sesion_ms
         self._admin_pin_hash = admin_pin_hash
@@ -102,6 +103,9 @@ class ServicioKiosko:
         # El socket atiende cada conexión en su propio hilo: el lock serializa
         # los cambios de sesión y los intentos de PIN.
         self._lock = threading.Lock()
+        # Única fuente de verdad de la sesión activa en esta PC: el hilo de
+        # sync la lee con estado_sesion() para el heartbeat. `datos` es la
+        # ficha del estudiante (None si es un acceso sin registro con `sector`).
         self._sesion: dict | None = None
 
     # ── Consulta ────────────────────────────────────────────────────────
@@ -112,21 +116,28 @@ class ServicioKiosko:
             "duracion_sesion_ms": self._duracion_sesion_ms,
         }
 
-    def _buscar(self, carnet: str) -> dict | None:
-        """Caché local primero; si no está y hay conexión, el servidor (y se
-        cachea la respuesta para la próxima vez o para cuando no haya red).
+    def catalogo(self) -> dict[str, list[str]]:
+        """Facultades y carreras para el formulario de registro: las del servidor guardadas en
+        la base local, o la copia embebida si este kiosko todavía no pudo descargarlas."""
+        guardado = obtener_catalogo()
+        return guardado[0] if guardado else CATALOGO_RESPALDO
 
-        Si hay conexión pero el servidor no contesta (timeout, 429, 5xx) se
-        lanza "servidor_no_disponible" en vez de devolver None: un «no
-        existe» falso llevaba al estudiante a registrar de nuevo un carnet
-        que ya estaba en el servidor."""
+    def _buscar(self, carnet: str) -> dict | None:
+        """Caché local primero; si no está, el servidor (y se cachea la
+        respuesta para la próxima vez o para cuando no haya red). Sin red
+        devuelve None: el kiosko permite registrar sin conexión.
+
+        Si se llega al servidor pero no contesta (timeout, 429, 5xx) se lanza
+        "servidor_no_disponible" en vez de devolver None: un «no existe» falso
+        llevaba al estudiante a registrar de nuevo un carnet que ya estaba en
+        el servidor."""
         est = buscar_estudiante_cache(carnet)
         if est:
             return est
-        if not self._red.hay_conexion():
-            return None
         try:
             datos = self._red.obtener_estudiante(carnet)
+        except SinConexion:
+            return None
         except ServidorNoDisponible as exc:
             log.warning("No se pudo consultar el carnet %s en el servidor: %s", seudonimo(carnet), exc)
             raise ErrorOperacion("servidor_no_disponible", "no se pudo consultar el servidor") from exc
@@ -181,8 +192,8 @@ class ServicioKiosko:
         elif self._buscar(carnet):
             raise ErrorOperacion("carnet_duplicado", "este carnet ya está registrado")
 
-        envio = {**est, "id": str(uuid.uuid4()), "fecha_registro": date.today().isoformat()}
-        if self._red.hay_conexion():
+        envio = {**est, "fecha_registro": now_sv().date().isoformat()}
+        try:
             if modo == "actualizar":
                 ok = self._red.actualizar_estudiante(carnet, envio)
             else:
@@ -194,7 +205,7 @@ class ServicioKiosko:
                     reemplazar_con_ficha_del_servidor(self._red, carnet)
                     raise ErrorOperacion("carnet_duplicado", "este carnet ya está registrado") from None
             estado = "sincronizado" if ok else "pendiente_error"
-        else:
+        except SinConexion:
             estado = "pendiente_sin_conexion"
 
         if estado == "sincronizado":
@@ -206,25 +217,32 @@ class ServicioKiosko:
         if modo == "actualizar":
             with self._lock:
                 if self._sesion and self._sesion["carnet"] == carnet:
-                    self._publicar_estado_sesion(est)
+                    self._sesion["datos"] = dict(est)
             self._forzar_sync()
 
         return {"estudiante": _publico(est), "estado": estado}
 
     # ── Sesión ──────────────────────────────────────────────────────────
 
-    def _publicar_estado_sesion(self, est: dict | None, sector: str = ""):
-        """Datos de la sesión activa que el hilo de sync reporta al servidor
-        en cada heartbeat (POST /estado). Llamar con self._lock tomado."""
-        estado_mod.set_sesion_activa(
-            carnet=est["carnet"] if est else None,
-            nombre=est.get("nombre", "") if est else sector,
-            hora_inicio=self._sesion["hora_inicio"],
-            carrera=est.get("carrera") if est else None,
-            facultad=est.get("facultad") if est else None,
-            sexo=est.get("sexo") if est else None,
-            fecha_nacimiento=est.get("fecha_nacimiento") if est else None,
-        )
+    def estado_sesion(self) -> dict:
+        """Copia de la sesión activa con la forma que espera
+        network.payloads.estado(): lo que el hilo de sync reporta al
+        servidor en cada heartbeat (POST /estado). Segura entre hilos."""
+        with self._lock:
+            sesion = self._sesion
+            if not sesion:
+                return {"activa": False}
+            est = sesion["datos"] or {}
+            return {
+                "activa": True,
+                "carnet": sesion["carnet"],
+                "nombre": est.get("nombre", "") if sesion["datos"] else sesion["sector"],
+                "hora_inicio": sesion["hora_inicio"],
+                "carrera": est.get("carrera"),
+                "facultad": est.get("facultad"),
+                "sexo": est.get("sexo"),
+                "fecha_nacimiento": est.get("fecha_nacimiento"),
+            }
 
     def _cerrar_sesion_activa(self) -> bool:
         """Llamar con self._lock tomado."""
@@ -233,7 +251,6 @@ class ServicioKiosko:
         actualizar_hora_fin(self._sesion["id"], now_sv().isoformat())
         log.info("Sesión cerrada — %s", seudonimo(self._sesion["carnet"]))
         self._sesion = None
-        estado_mod.set_sesion_inactiva()
         return True
 
     def abrir_sesion(self, carnet=None, sector=None) -> dict:
@@ -259,6 +276,8 @@ class ServicioKiosko:
                 "id": str(uuid.uuid4()),
                 "carnet": carnet,
                 "hora_inicio": ahora.isoformat(),
+                "datos": dict(est) if est else None,
+                "sector": sector or "",
             }
             guardar_sesion({
                 "id": self._sesion["id"],
@@ -266,9 +285,8 @@ class ServicioKiosko:
                 "carnet": carnet,
                 "hora_inicio": self._sesion["hora_inicio"],
                 "hora_fin": None,
-                "fecha": date.today().isoformat(),
+                "fecha": now_sv().date().isoformat(),
             })
-            self._publicar_estado_sesion(est, sector or "")
             # Heartbeat inmediato: el servidor rechaza editar los datos del
             # estudiante hasta que sabe que tiene la sesión abierta en esta PC.
             self._forzar_sync()

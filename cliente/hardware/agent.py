@@ -5,6 +5,7 @@ from logging.handlers import RotatingFileHandler
 
 from core.config import HARDWARE_INTERVAL_SEGUNDOS, PC_ID, now_sv
 from core.rutas import DATA_DIR
+from network import payloads
 from network.hardware import enviar_hardware
 
 from hardware import collector, mantenimiento
@@ -34,8 +35,7 @@ def _ejecutar_ciclo():
     horas = mantenimiento.registrar_heartbeat(PC_ID, collector.uptime_sistema_segundos())
     estado = mantenimiento.calcular_estado(horas)
 
-    payload = {
-        "pc_id": PC_ID,
+    payload = payloads.hardware({
         "hostname": ident["hostname"],
         "mac": ident["mac"],
         "cpu": specs["cpu"],
@@ -46,7 +46,7 @@ def _ejecutar_ciclo():
         "disco_smart_ok": salud["disco_smart_ok"],
         "horas_uso_acumuladas": round(horas, 2),
         "ultima_lectura": now_sv().isoformat(),
-    }
+    })
 
     log.info(f"Lectura: {payload['horas_uso_acumuladas']}h acumuladas — estado={estado}")
 
