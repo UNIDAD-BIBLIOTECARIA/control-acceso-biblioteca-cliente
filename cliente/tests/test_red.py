@@ -199,3 +199,18 @@ def test_pendientes_se_detienen_si_se_corta_la_red(db_temporal):
     assert red.intentos == 2  # no siguió con el tercero
     assert resultado.sincronizados == 1
     assert len(obtener_estudiantes_pendientes()) == 2
+
+
+def test_el_heartbeat_reporta_la_sesion_del_servicio(monkeypatch):
+    """La sesión activa vive solo en ServicioKiosko: sync la lee con la función que
+    le pasa iniciar(), sin un estado global aparte que pueda desincronizarse."""
+    import sync
+
+    enviados = []
+    monkeypatch.setattr(sync, "_estado_sesion", lambda: {"activa": True, "carnet": "AB12345", "nombre": "Ana"})
+    monkeypatch.setattr(sync, "enviar_estado", lambda payload: enviados.append(payload) or 200)
+    for paso in ("_sincronizar_estudiantes_pendientes", "_refrescar_catalogo"):
+        monkeypatch.setattr(sync, paso, lambda: None)
+    monkeypatch.setattr(sync, "obtener_pendientes", lambda **_: [])
+    sync._ejecutar_ciclo()
+    assert enviados[0]["sesion_activa"] is True and enviados[0]["carnet"] == "AB12345"

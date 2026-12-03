@@ -61,7 +61,7 @@ def main():
     servidor = ServidorKiosko(ruta_socket(), servicio, GRUPO_UI)
     log.info("Servicio escuchando en %s", servidor.ruta)
 
-    iniciar_sync()
+    iniciar_sync(servicio.estado_sesion)
     iniciar_hardware_agent()
 
     # systemd detiene el servicio con SIGTERM (apagado, reinicio, stop):

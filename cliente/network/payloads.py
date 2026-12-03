@@ -36,7 +36,7 @@ def estudiante(datos: dict) -> dict:
 
 
 def estado(pc_id: str, pc_nombre: str, sesion: dict) -> dict:
-    """`POST /estado` (heartbeat). `sesion` es lo que devuelve `core.estado.get_estado()`."""
+    """`POST /estado` (heartbeat). `sesion` es lo que devuelve `ServicioKiosko.estado_sesion()`."""
     payload = {
         "pc_id": pc_id,
         "pc_nombre": _o_none(pc_nombre),

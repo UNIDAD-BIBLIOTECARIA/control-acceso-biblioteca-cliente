@@ -1,9 +1,9 @@
 import logging
 import os
 import threading
+from collections.abc import Callable
 from logging.handlers import RotatingFileHandler
 
-import core.estado as estado_mod
 from core.catalogo_sync import refrescar_catalogo
 from core.config import PC_ID, PC_NOMBRE, SERVER_URL, SYNC_INTERVAL
 from core.estudiantes_sync import sincronizar_pendientes
@@ -18,6 +18,14 @@ from network.errores import SinConexion
 from network.sesiones import enviar_estado, enviar_sesiones
 
 LOG_FILE = DATA_DIR / "sync.log"
+
+# Lo fija iniciar(): la sesión activa la conoce solo el servicio
+# (ServicioKiosko.estado_sesion). Antes de eso, o en los tests, no hay sesión.
+def _sin_sesion() -> dict:
+    return {"activa": False}
+
+
+_estado_sesion: Callable[[], dict] = _sin_sesion
 log = logging.getLogger("sync")
 log.setLevel(logging.INFO)
 log.propagate = False
@@ -62,7 +70,7 @@ def _ejecutar_ciclo():
     # pendientes porque el servidor solo acepta que un kiosko edite la ficha del
     # estudiante con sesión activa en esa PC, y lo sabe por este heartbeat.
     try:
-        enviar_estado(payloads.estado(PC_ID, PC_NOMBRE, estado_mod.get_estado()))
+        enviar_estado(payloads.estado(PC_ID, PC_NOMBRE, _estado_sesion()))
     except SinConexion:
         log.info("Sin conexión — skip")
         return
@@ -108,7 +116,10 @@ def forzar_sync():
     _wake.set()
 
 
-def iniciar():
+def iniciar(estado_sesion: Callable[[], dict]):
+    """`estado_sesion` devuelve la sesión activa a reportar en cada heartbeat."""
+    global _estado_sesion
+    _estado_sesion = estado_sesion
     t = threading.Thread(target=_ciclo_sync, daemon=True, name="sync-worker")
     t.start()
     log.info(f"Sync daemon iniciado — intervalo {SYNC_INTERVAL}s → {SERVER_URL}")

@@ -33,8 +33,7 @@ cliente/
 │   ├── config.py            # carga de config.ini + overrides por variable de entorno (solo el servicio)
 │   ├── rutas.py              # BASE_DIR (código) y DATA_DIR (datos: config.ini, base local, clave, logs)
 │   ├── ipc.py                # protocolo UI ↔ servicio y ruta del socket
-│   ├── tiempo.py             # zona horaria y now_sv()
-│   └── estado.py             # estado en memoria de la sesión activa
+│   └── tiempo.py             # zona horaria y now_sv()
 ├── db/                      # acceso a SQLite local
 │   ├── connection.py, schema.py, estudiantes.py, hardware.py, sesiones.py
 ├── hardware/

@@ -14,7 +14,6 @@ import socket
 import stat
 import threading
 
-import core.estado as estado_mod
 import core.pin_hash as pin_hash
 import pytest
 from db.estudiantes import buscar_estudiante_cache, guardar_estudiante_cache, obtener_estudiantes_pendientes
@@ -75,13 +74,6 @@ class RedFalsa:
         self._red()
         self.actualizados.append((carnet, datos))
         return self.acepta
-
-
-@pytest.fixture(autouse=True)
-def _estado_limpio():
-    estado_mod.set_sesion_inactiva()
-    yield
-    estado_mod.set_sesion_inactiva()
 
 
 @pytest.fixture
@@ -239,7 +231,7 @@ def test_actualizar_datos_propios_refresca_el_estado_de_la_sesion(db_temporal):
 
     assert resultado["estado"] == "sincronizado"
     assert red.actualizados[0][0] == "AB12345"
-    assert estado_mod.get_estado()["nombre"] == "Ana María Pérez"
+    assert srv.estado_sesion()["nombre"] == "Ana María Pérez"
     assert syncs
 
 
@@ -249,20 +241,22 @@ def test_actualizar_datos_propios_refresca_el_estado_de_la_sesion(db_temporal):
 def test_abrir_sesion_usa_los_datos_de_la_cache_y_el_pc_id_del_servicio(db_temporal):
     guardar_estudiante_cache(ESTUDIANTE)
 
-    sesion = _servicio().abrir_sesion(carnet="AB12345")
+    srv = _servicio()
+    sesion = srv.abrir_sesion(carnet="AB12345")
 
     assert sesion["estudiante"] == ESTUDIANTE
     assert sesion["duracion_sesion_ms"] == 3_600_000
-    estado = estado_mod.get_estado()
+    estado = srv.estado_sesion()
     assert estado["activa"] and estado["carnet"] == "AB12345" and estado["nombre"] == "Ana Pérez"
     assert estado["hora_inicio"] == sesion["hora_inicio"]
 
 
 def test_abrir_sesion_con_carnet_no_registrado_se_rechaza(db_temporal):
+    srv = _servicio()
     with pytest.raises(ErrorOperacion) as exc:
-        _servicio().abrir_sesion(carnet="AB12345")
+        srv.abrir_sesion(carnet="AB12345")
     assert exc.value.codigo == "carnet_no_encontrado"
-    assert not estado_mod.get_estado()["activa"]
+    assert not srv.estado_sesion()["activa"]
 
 
 @pytest.mark.parametrize("args", [{}, {"carnet": "AB12345", "sector": "Docente"}, {"sector": ""}])
@@ -273,10 +267,11 @@ def test_abrir_sesion_exige_carnet_o_sector(db_temporal, args):
 
 
 def test_sesion_de_invitado(db_temporal):
-    sesion = _servicio().abrir_sesion(sector="Docente")
+    srv = _servicio()
+    sesion = srv.abrir_sesion(sector="Docente")
 
     assert sesion["estudiante"] is None
-    estado = estado_mod.get_estado()
+    estado = srv.estado_sesion()
     assert estado["activa"] and estado["carnet"] is None and estado["nombre"] == "Docente"
 
 
@@ -302,7 +297,7 @@ def test_cerrar_sesion_registra_hora_fin_y_sincroniza(db_temporal):
     pendientes = obtener_pendientes()
     assert [p["id"] for p in pendientes] == [sesion["sesion_id"]]
     assert pendientes[0]["pc_id"] == "PC-TEST" and pendientes[0]["hora_fin"]
-    assert not estado_mod.get_estado()["activa"]
+    assert not srv.estado_sesion()["activa"]
     assert syncs
     assert srv.cerrar_sesion() == {"cerrada": False}
 

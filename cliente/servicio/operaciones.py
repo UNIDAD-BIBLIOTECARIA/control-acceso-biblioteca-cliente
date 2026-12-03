@@ -13,7 +13,6 @@ import time
 import uuid
 from collections.abc import Callable
 
-import core.estado as estado_mod
 from core.catalogo import CATALOGO_RESPALDO
 from core.estudiantes_sync import reemplazar_con_ficha_del_servidor
 from core.pin_hash import es_hash_legacy, verificar_pin
@@ -104,6 +103,9 @@ class ServicioKiosko:
         # El socket atiende cada conexión en su propio hilo: el lock serializa
         # los cambios de sesión y los intentos de PIN.
         self._lock = threading.Lock()
+        # Única fuente de verdad de la sesión activa en esta PC: el hilo de
+        # sync la lee con estado_sesion() para el heartbeat. `datos` es la
+        # ficha del estudiante (None si es un acceso sin registro con `sector`).
         self._sesion: dict | None = None
 
     # ── Consulta ────────────────────────────────────────────────────────
@@ -215,25 +217,32 @@ class ServicioKiosko:
         if modo == "actualizar":
             with self._lock:
                 if self._sesion and self._sesion["carnet"] == carnet:
-                    self._publicar_estado_sesion(est)
+                    self._sesion["datos"] = dict(est)
             self._forzar_sync()
 
         return {"estudiante": _publico(est), "estado": estado}
 
     # ── Sesión ──────────────────────────────────────────────────────────
 
-    def _publicar_estado_sesion(self, est: dict | None, sector: str = ""):
-        """Datos de la sesión activa que el hilo de sync reporta al servidor
-        en cada heartbeat (POST /estado). Llamar con self._lock tomado."""
-        estado_mod.set_sesion_activa(
-            carnet=est["carnet"] if est else None,
-            nombre=est.get("nombre", "") if est else sector,
-            hora_inicio=self._sesion["hora_inicio"],
-            carrera=est.get("carrera") if est else None,
-            facultad=est.get("facultad") if est else None,
-            sexo=est.get("sexo") if est else None,
-            fecha_nacimiento=est.get("fecha_nacimiento") if est else None,
-        )
+    def estado_sesion(self) -> dict:
+        """Copia de la sesión activa con la forma que espera
+        network.payloads.estado(): lo que el hilo de sync reporta al
+        servidor en cada heartbeat (POST /estado). Segura entre hilos."""
+        with self._lock:
+            sesion = self._sesion
+            if not sesion:
+                return {"activa": False}
+            est = sesion["datos"] or {}
+            return {
+                "activa": True,
+                "carnet": sesion["carnet"],
+                "nombre": est.get("nombre", "") if sesion["datos"] else sesion["sector"],
+                "hora_inicio": sesion["hora_inicio"],
+                "carrera": est.get("carrera"),
+                "facultad": est.get("facultad"),
+                "sexo": est.get("sexo"),
+                "fecha_nacimiento": est.get("fecha_nacimiento"),
+            }
 
     def _cerrar_sesion_activa(self) -> bool:
         """Llamar con self._lock tomado."""
@@ -242,7 +251,6 @@ class ServicioKiosko:
         actualizar_hora_fin(self._sesion["id"], now_sv().isoformat())
         log.info("Sesión cerrada — %s", seudonimo(self._sesion["carnet"]))
         self._sesion = None
-        estado_mod.set_sesion_inactiva()
         return True
 
     def abrir_sesion(self, carnet=None, sector=None) -> dict:
@@ -268,6 +276,8 @@ class ServicioKiosko:
                 "id": str(uuid.uuid4()),
                 "carnet": carnet,
                 "hora_inicio": ahora.isoformat(),
+                "datos": dict(est) if est else None,
+                "sector": sector or "",
             }
             guardar_sesion({
                 "id": self._sesion["id"],
@@ -277,7 +287,6 @@ class ServicioKiosko:
                 "hora_fin": None,
                 "fecha": now_sv().date().isoformat(),
             })
-            self._publicar_estado_sesion(est, sector or "")
             # Heartbeat inmediato: el servidor rechaza editar los datos del
             # estudiante hasta que sabe que tiene la sesión abierta en esta PC.
             self._forzar_sync()
