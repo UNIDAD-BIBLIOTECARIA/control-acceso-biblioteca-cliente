@@ -14,10 +14,12 @@ import uuid
 from collections.abc import Callable
 
 import core.estado as estado_mod
+from core.catalogo import CATALOGO_RESPALDO
 from core.estudiantes_sync import reemplazar_con_ficha_del_servidor
 from core.pin_hash import es_hash_legacy, verificar_pin
 from core.tiempo import now_sv
 from core.validacion import carnet_valido, normalizar_carnet
+from db.catalogo import obtener_catalogo
 from db.cifrado import seudonimo
 from db.estudiantes import buscar_estudiante_cache, guardar_estudiante_cache, guardar_estudiante_del_servidor
 from db.pin_admin import guardar_estado_pin, obtener_estado_pin
@@ -110,6 +112,12 @@ class ServicioKiosko:
             "bloquear_atajos": self._bloquear_atajos,
             "duracion_sesion_ms": self._duracion_sesion_ms,
         }
+
+    def catalogo(self) -> dict[str, list[str]]:
+        """Facultades y carreras para el formulario de registro: las del servidor guardadas en
+        la base local, o la copia embebida si este kiosko todavía no pudo descargarlas."""
+        guardado = obtener_catalogo()
+        return guardado[0] if guardado else CATALOGO_RESPALDO
 
     def _buscar(self, carnet: str) -> dict | None:
         """Caché local primero; si no está y hay conexión, el servidor (y se

@@ -4,6 +4,7 @@ import threading
 from logging.handlers import RotatingFileHandler
 
 import core.estado as estado_mod
+from core.catalogo_sync import refrescar_catalogo
 from core.config import PC_ID, PC_NOMBRE, SERVER_URL, SYNC_INTERVAL
 from core.estudiantes_sync import sincronizar_pendientes
 from core.lotes_sync import enviar_por_lotes
@@ -47,6 +48,13 @@ def _sincronizar_estudiantes_pendientes():
     )
 
 
+def _refrescar_catalogo():
+    """Descarga el catálogo de carreras (como mucho una vez por hora, ver
+    core/catalogo_sync.py) para que el formulario de registro use el del servidor."""
+    if refrescar_catalogo(red_estudiantes.obtener_catalogo):
+        log.info("Catálogo de carreras actualizado desde el servidor")
+
+
 def _ejecutar_ciclo():
     if not hay_conexion():
         log.info("Sin conexión — skip")
@@ -70,6 +78,7 @@ def _ejecutar_ciclo():
     })
 
     _sincronizar_estudiantes_pendientes()
+    _refrescar_catalogo()
 
     resultado = enviar_por_lotes(
         obtener_lote=lambda n: [_enriquecer(s) for s in obtener_pendientes(limite=n)],

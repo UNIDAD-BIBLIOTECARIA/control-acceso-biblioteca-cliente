@@ -37,6 +37,7 @@ log = logging.getLogger("servicio")
 # o argumento se rechaza sin llegar a ServicioKiosko.
 OPERACIONES: dict[str, tuple[frozenset, frozenset]] = {
     "info": (frozenset(), frozenset()),
+    "catalogo": (frozenset(), frozenset()),
     "buscar_estudiante": (frozenset({"carnet"}), frozenset()),
     "guardar_estudiante": (frozenset({"modo", "datos"}), frozenset()),
     "abrir_sesion": (frozenset(), frozenset({"carnet", "sector"})),

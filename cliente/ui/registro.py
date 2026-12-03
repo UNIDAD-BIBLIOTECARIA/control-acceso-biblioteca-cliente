@@ -1,3 +1,4 @@
+from core.catalogo import CATALOGO_RESPALDO, PREFIJO_EXTENSION, SEDE_SAN_MIGUEL, dividir_por_sede
 from core.validacion import CARNET_PLACEHOLDER, carnet_valido, normalizar_carnet
 from PyQt6.QtCore import QRegularExpression, Qt, pyqtSignal
 from PyQt6.QtGui import QRegularExpressionValidator
@@ -18,89 +19,11 @@ from PyQt6.QtWidgets import (
 from ui import servicio
 from ui.log import log
 
-SEDE_SAN_MIGUEL = "San Miguel"
-SEDE_MORAZAN = "San Francisco Gotera (Morazán)"
-SEDE_LA_UNION = "La Unión"
-
-SEDES = [SEDE_SAN_MIGUEL, SEDE_MORAZAN, SEDE_LA_UNION]
-
-# El servidor valida carrera y facultad contra una copia de este catálogo
-# (`servidor/models/catalogo.py` en el repo del servidor): si se agrega o
-# renombra una carrera acá, actualizar primero el servidor. Si no, rechazará
-# el registro con 422 y descartará la carrera de las sesiones de ese kiosko.
-
-# Departamento Académico -> carreras (Facultad Multidisciplinaria de Oriente, sede San Miguel)
-DEPARTAMENTOS_SAN_MIGUEL = {
-    "Departamento de Ingeniería y Arquitectura": [
-        "Arquitectura",
-        "Ingeniería Civil",
-        "Ingeniería Industrial",
-        "Ingeniería Mecánica",
-        "Ingeniería Eléctrica",
-        "Ingeniería en Sistemas Informáticos",
-    ],
-    "Departamento de Ciencias Económicas": [
-        "Licenciatura en Administración de Empresas",
-        "Licenciatura en Contaduría Pública",
-        "Licenciatura en Economía",
-        "Licenciatura en Mercadeo Internacional",
-        "Licenciatura en Logística Comercial Internacional (Modalidad a Distancia)",
-    ],
-    "Departamento de Ciencias y Humanidades": [
-        "Licenciatura en Psicología",
-        "Licenciatura en Sociología",
-        "Licenciatura en Letras",
-        "Licenciatura en Trabajo Social",
-        "Licenciatura en Lenguas Modernas Especialidad Francés e Inglés",
-        "Licenciatura en Ciencias de la Educación",
-        "Licenciatura en Educación Inicial y Parvularia",
-        "Profesorado en Educación Inicial y Parvularia",
-        "Profesorado en Educación Básica",
-        "Profesorado en Ciencias Sociales",
-        "Profesorado en Idioma Inglés",
-    ],
-    "Departamento de Ciencias Naturales y Matemática": [
-        "Licenciatura en Biología",
-        "Licenciatura en Ciencias Químicas",
-        "Licenciatura en Física",
-        "Licenciatura en Matemática",
-        "Profesorado en Biología",
-        "Profesorado en Física",
-        "Profesorado en Matemática",
-        "Profesorado en Química",
-    ],
-    "Departamento de Medicina": [
-        "Doctorado en Medicina",
-        "Licenciatura en Laboratorio Clínico",
-        "Licenciatura en Fisioterapia y Terapia Ocupacional",
-        "Licenciatura en Anestesiología e Inhaloterapia",
-    ],
-    "Departamento de Química y Farmacia": [
-        "Licenciatura en Química y Farmacia",
-    ],
-    "Departamento de Ciencias Agronómicas": [
-        "Ingeniería Agronómica",
-    ],
-    "Departamento de Jurisprudencia y Ciencias Sociales": [
-        "Licenciatura en Ciencias Jurídicas",
-    ],
-}
-
-# Sedes/extensiones sin división por departamento
-CARRERAS_POR_EXTENSION = {
-    SEDE_MORAZAN: [
-        "Técnico en Veterinaria y Zootecnia",
-        "Técnico en Agricultura Sostenible",
-        "Técnico en Turismo Ecológico y Cultural",
-        "Técnico en Gestión del Desarrollo Territorial",
-    ],
-    SEDE_LA_UNION: [
-        "Técnico en Veterinaria y Zootecnia",
-    ],
-}
+# El catálogo de facultades y carreras viene del servidor a través del servicio
+# (operación "catalogo", ver core/catalogo.py); si el servicio no contesta se
+# usa la copia embebida. Se vuelve a pedir cada vez que se muestra el formulario.
 
 _SIN_DEPARTAMENTO = "No aplica (extensión)"
-_PREFIJO_EXTENSION = "Extensión "
 
 GENEROS = [
     ("Masculino", "M"),
@@ -121,7 +44,36 @@ class PantallaRegistro(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._modo_actualizacion = False
+        self._catalogo: dict[str, list[str]] = {}
+        self._departamentos: dict[str, list[str]] = {}
+        self._extensiones: dict[str, list[str]] = {}
+        self._sedes: list[str] = []
         self._construir_ui()
+        self.recargar_catalogo()
+
+    def recargar_catalogo(self):
+        """Pide el catálogo al servicio y, si cambió, rehace las listas de sedes,
+        departamentos y carreras. Si no cambió no toca nada, para no borrar lo que el
+        estudiante ya eligió."""
+        try:
+            catalogo = servicio.llamar("catalogo")
+        except (servicio.ServicioNoDisponible, servicio.ErrorServicio) as exc:
+            log.warning("No se pudo obtener el catálogo del servicio, se usa el embebido: %s", exc)
+            catalogo = CATALOGO_RESPALDO
+        if not isinstance(catalogo, dict) or catalogo == self._catalogo:
+            return
+        self._catalogo = catalogo
+        self._departamentos, self._extensiones = dividir_por_sede(catalogo)
+        self._sedes = [SEDE_SAN_MIGUEL, *self._extensiones]
+        self._set_items_buscables(self.sede, self._sedes)
+        self.sede.setCurrentText(SEDE_SAN_MIGUEL)
+        self._actualizar_departamentos(SEDE_SAN_MIGUEL)
+        # _actualizar_departamentos lo habilita; los otros sectores no lo usan.
+        self.departamento.setEnabled(self.sector.currentText() == "Estudiante")
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.recargar_catalogo()
 
     def _combo_buscable(self, items, placeholder=""):
         """QComboBox editable con autocompletado: el usuario escribe y la
@@ -196,14 +148,12 @@ class PantallaRegistro(QWidget):
         self.sector.currentTextChanged.connect(self._on_sector_changed)
         form.addRow("Sector:", self.sector)
 
-        self.sede = self._combo_buscable(SEDES, "Seleccione o escriba la sede")
-        self.sede.setCurrentText(SEDE_SAN_MIGUEL)
+        # Las opciones de sede, departamento y carrera las llena recargar_catalogo().
+        self.sede = self._combo_buscable([], "Seleccione o escriba la sede")
         self.sede.currentTextChanged.connect(self._actualizar_departamentos)
         form.addRow("Sede:", self.sede)
 
-        self.departamento = self._combo_buscable(
-            list(DEPARTAMENTOS_SAN_MIGUEL.keys()), "Seleccione o escriba el departamento"
-        )
+        self.departamento = self._combo_buscable([], "Seleccione o escriba el departamento")
         self.departamento.currentTextChanged.connect(self._actualizar_carreras)
         form.addRow("Departamento:", self.departamento)
 
@@ -234,7 +184,6 @@ class PantallaRegistro(QWidget):
         btn_row.addWidget(self.btn_guardar)
         outer.addLayout(btn_row)
 
-        self._actualizar_departamentos(SEDE_SAN_MIGUEL)
         self._on_sector_changed(self.sector.currentText())
 
     def _forzar_mayusculas_carnet(self, texto: str):
@@ -266,7 +215,7 @@ class PantallaRegistro(QWidget):
     def _actualizar_departamentos(self, sede: str):
         if sede == SEDE_SAN_MIGUEL:
             self.departamento.setEnabled(True)
-            self._set_items_buscables(self.departamento, list(DEPARTAMENTOS_SAN_MIGUEL.keys()))
+            self._set_items_buscables(self.departamento, list(self._departamentos))
         else:
             self.departamento.setEnabled(False)
             self._set_items_buscables(self.departamento, [_SIN_DEPARTAMENTO])
@@ -276,12 +225,15 @@ class PantallaRegistro(QWidget):
     def _actualizar_carreras(self, *_):
         sede = self.sede.currentText().strip()
         if sede == SEDE_SAN_MIGUEL:
-            carreras = DEPARTAMENTOS_SAN_MIGUEL.get(self.departamento.currentText().strip(), [])
+            carreras = self._departamentos.get(self.departamento.currentText().strip(), [])
         else:
-            carreras = CARRERAS_POR_EXTENSION.get(sede, [])
+            carreras = self._extensiones.get(sede, [])
         self._set_items_buscables(self.carrera, carreras)
 
     def cargar_datos(self, datos: dict):
+        # Antes de llenar los campos: si el catálogo cambiara después, showEvent rehace las
+        # listas y borraría la carrera cargada.
+        self.recargar_catalogo()
         self._modo_actualizacion = True
         self.btn_guardar.setText("Actualizar datos")
         self.nombre.setText(datos.get("nombre", ""))
@@ -291,9 +243,9 @@ class PantallaRegistro(QWidget):
         self.sector.setCurrentText("Estudiante")
 
         facultad = datos.get("facultad", "") or ""
-        if facultad.startswith(_PREFIJO_EXTENSION) and facultad[len(_PREFIJO_EXTENSION):] in CARRERAS_POR_EXTENSION:
-            self.sede.setCurrentText(facultad[len(_PREFIJO_EXTENSION):])
-        elif facultad in DEPARTAMENTOS_SAN_MIGUEL:
+        if facultad.startswith(PREFIJO_EXTENSION) and facultad[len(PREFIJO_EXTENSION):] in self._extensiones:
+            self.sede.setCurrentText(facultad[len(PREFIJO_EXTENSION):])
+        elif facultad in self._departamentos:
             self.sede.setCurrentText(SEDE_SAN_MIGUEL)
             self.departamento.setCurrentText(facultad)
         else:
@@ -333,20 +285,20 @@ class PantallaRegistro(QWidget):
             return
 
         sede = self.sede.currentText().strip()
-        if sede not in SEDES:
+        if sede not in self._sedes:
             self.lbl_error.setText("Seleccione una sede válida de la lista.")
             return
 
         if sede == SEDE_SAN_MIGUEL:
             departamento = self.departamento.currentText().strip()
-            if departamento not in DEPARTAMENTOS_SAN_MIGUEL:
+            if departamento not in self._departamentos:
                 self.lbl_error.setText("Seleccione un departamento válido de la lista.")
                 return
-            carreras_validas = DEPARTAMENTOS_SAN_MIGUEL[departamento]
+            carreras_validas = self._departamentos[departamento]
             facultad_valor = departamento
         else:
-            carreras_validas = CARRERAS_POR_EXTENSION[sede]
-            facultad_valor = f"{_PREFIJO_EXTENSION}{sede}"
+            carreras_validas = self._extensiones[sede]
+            facultad_valor = f"{PREFIJO_EXTENSION}{sede}"
 
         carrera = self.carrera.currentText().strip()
         if carrera not in carreras_validas:

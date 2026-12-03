@@ -22,6 +22,18 @@ def obtener_estudiante(carnet: str) -> dict | None:
     raise ServidorNoDisponible(f"HTTP {r.status_code}")
 
 
+def obtener_catalogo() -> dict | None:
+    """Facultades y carreras válidas según el servidor, o None si no se pudo obtener (sin
+    red, error o respuesta que no es JSON). Quien lo usa valida la forma del contenido."""
+    try:
+        r = requests.get(f"{SERVER_URL}/estudiantes/catalogo", headers=_HEADERS, timeout=8, verify=VERIFY_TLS)
+        if r.status_code != 200:
+            return None
+        return r.json()
+    except Exception:
+        return None
+
+
 def registrar_estudiante(datos: dict) -> bool:
     """True si el servidor creó la ficha, False si no se pudo enviar.
     Lanza CarnetYaRegistrado si el carnet ya existía: no es un éxito, porque

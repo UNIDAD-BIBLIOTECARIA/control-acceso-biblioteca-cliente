@@ -71,7 +71,7 @@ El kiosko son **dos procesos**, pensados para correr con **usuarios del sistema 
 
 Así el estudiante no puede leer la API key, descifrar la caché ni leer la base aunque salga del kiosko (navegador con `file://`, un gestor de archivos...): esos archivos pertenecen a otro usuario. Separar los procesos solo protege si además los usuarios son distintos y los datos viven fuera del alcance del usuario de la sesión (`BIBLIOTECA_DATA_DIR` con permisos `700`).
 
-**Protocolo** (`core/ipc.py`): una petición JSON por conexión (`{"op": ..., "args": {...}}`) y una respuesta JSON, con un límite de 64 KiB por mensaje. Operaciones disponibles (`servicio/servidor.py::OPERACIONES`): `info`, `buscar_estudiante`, `guardar_estudiante`, `abrir_sesion`, `cerrar_sesion`, `estado_pin_admin`, `verificar_pin_admin`. No hay operaciones genéricas para leer la base ni la configuración.
+**Protocolo** (`core/ipc.py`): una petición JSON por conexión (`{"op": ..., "args": {...}}`) y una respuesta JSON, con un límite de 64 KiB por mensaje. Operaciones disponibles (`servicio/servidor.py::OPERACIONES`): `info`, `catalogo`, `buscar_estudiante`, `guardar_estudiante`, `abrir_sesion`, `cerrar_sesion`, `estado_pin_admin`, `verificar_pin_admin`. No hay operaciones genéricas para leer la base ni la configuración.
 
 **Controles del servicio sobre lo que pide la UI**, que se trata como entrada no confiable:
 - Solo acepta conexiones del propio usuario del servicio o de miembros del grupo `[servicio] grupo_ui` (por defecto `kiosko-ui`), según las credenciales que da el kernel (`SO_PEERCRED`). El socket se crea con modo `0660`.
@@ -102,6 +102,7 @@ Tres tablas SQLite, con migraciones idempotentes que corren en cada arranque:
 |---|---|---|
 | `sesiones_pendientes` | `id` (PK, uuid), `pc_id`, `carnet` (nullable → modo invitado), `hora_inicio`, `hora_fin`, `fecha`, `sincronizado`, `timestamp_sync` | Cola de sesiones de uso a enviar al servidor vía `/sync` |
 | `estudiantes_cache` | `carnet` (PK), `nombre`, `carrera`, `facultad`, `fecha_nacimiento`, `sexo`, `sincronizado`, `pendiente_modo` ("crear"/"actualizar") | Caché local de estudiantes consultados o registrados sin conexión |
+| `catalogo_cache` | `id` (PK, siempre 1), `datos` (JSON facultad → carreras), `guardado_en` (epoch) | Último catálogo de carreras descargado de `GET /estudiantes/catalogo` |
 | `hardware_local` | `pc_id` (PK), `horas_acumuladas`, `ultimo_heartbeat`, `ultimo_mantenimiento_conocido` | Acumulador de horas de encendido de esta PC para el agente de hardware |
 
 Migraciones destacadas: `_migrar_carnet_nullable` (reconstruye `sesiones_pendientes` si `carnet` aún tiene la vieja restricción `NOT NULL`, necesaria para el modo invitado) y `_migrar_estudiantes_pendientes` (añade columnas `sincronizado`/`pendiente_modo` si faltan).
@@ -197,7 +198,7 @@ Detalle completo en [`docs/desarrollo/despliegue.md`](docs/desarrollo/despliegue
 - **Tolerancia a fallos de red**: cualquier excepción en la capa `network/` se traga y los datos quedan marcados como pendientes en SQLite, reintentándose automáticamente en el siguiente ciclo del daemon de sync, sin intervención del usuario.
 - **Modo invitado**: si el sector elegido no es "Estudiante", no se piden datos personales; la sesión se guarda con `carnet=None`. Requiere la migración `_migrar_carnet_nullable` en bases de datos creadas antes de que existiera este modo.
 - **Logs**: el servicio escribe `servicio.log`, `sync.log` y `hardware.log` en `DATA_DIR` (regenerables, no versionados en git), con rotación (1 MB × 3 copias cada uno). En lugar del carnet registran un seudónimo (`est-…`, HMAC con la clave de `db_key.bin`, ver `db/cifrado.py::seudonimo`): es estable dentro de la misma PC, así que se puede seguir a un estudiante en el log, pero no revela el carnet. La UI solo escribe en stderr, sin carnets, porque su cuenta la comparten todos los estudiantes; `BIBLIOTECA_UI_LOG=<ruta>` activa además un archivo para desarrollo.
-- Los estilos y el catálogo de sedes/facultades/carreras en `ui/registro.py` replican la identidad visual y la oferta académica real de la UES (Facultad Multidisciplinaria de Oriente).
+- Los estilos de `ui/registro.py` replican la identidad visual de la UES (Facultad Multidisciplinaria de Oriente). El catálogo de sedes/facultades/carreras viene del servidor (`GET /estudiantes/catalogo`): el servicio lo descarga como mucho una vez por hora en el ciclo de sync (`core/catalogo_sync.py`), lo guarda en la tabla `catalogo_cache` y se lo entrega a la UI con la operación `catalogo`. La copia embebida en `core/catalogo.py` solo se usa si el kiosko nunca pudo descargarlo; para agregar o renombrar una carrera alcanza con cambiar el servidor.
 
 ## Mapa del código (`.codebase-memory/`)
 
