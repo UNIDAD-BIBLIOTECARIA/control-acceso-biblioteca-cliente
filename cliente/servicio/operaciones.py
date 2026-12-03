@@ -12,7 +12,6 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from datetime import date
 
 import core.estado as estado_mod
 from core.estudiantes_sync import reemplazar_con_ficha_del_servidor
@@ -181,7 +180,7 @@ class ServicioKiosko:
         elif self._buscar(carnet):
             raise ErrorOperacion("carnet_duplicado", "este carnet ya está registrado")
 
-        envio = {**est, "id": str(uuid.uuid4()), "fecha_registro": date.today().isoformat()}
+        envio = {**est, "id": str(uuid.uuid4()), "fecha_registro": now_sv().date().isoformat()}
         if self._red.hay_conexion():
             if modo == "actualizar":
                 ok = self._red.actualizar_estudiante(carnet, envio)
@@ -266,7 +265,7 @@ class ServicioKiosko:
                 "carnet": carnet,
                 "hora_inicio": self._sesion["hora_inicio"],
                 "hora_fin": None,
-                "fecha": date.today().isoformat(),
+                "fecha": now_sv().date().isoformat(),
             })
             self._publicar_estado_sesion(est, sector or "")
             # Heartbeat inmediato: el servidor rechaza editar los datos del
