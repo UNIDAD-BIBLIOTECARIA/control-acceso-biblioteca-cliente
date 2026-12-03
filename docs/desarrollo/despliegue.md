@@ -90,6 +90,23 @@ cd cliente/autostart
 
 Se corre desde tu usuario, sin sudo. Valida que no haya cambios locales sin commit, hace `git fetch` + `git merge --ff-only` y, si confirmás, ejecuta `sudo ./instalar_linux.sh --solo-codigo`, que vuelve a copiar el código a `/opt`, actualiza las dependencias del venv y reinicia el servicio. Reiniciar el servicio cierra la sesión activa del estudiante. La UI toma el código nuevo en el siguiente inicio de sesión gráfica.
 
+### Actualización automática al arrancar (recomendado)
+
+`instalar_linux.sh` ofrece instalarla al final, o se instala aparte:
+
+```bash
+sudo ./instalar_autoactualizacion_linux.sh
+```
+
+Instala `biblioteca-kiosko-actualizar.service`, que en cada arranque de la PC, **antes de que aparezca la pantalla de login** (nunca con un estudiante usando el kiosko), corre `autoactualizar_linux.sh`:
+
+1. `git fetch` de `origin/main` en el checkout, como el dueño del checkout. Sin red, la PC arranca igual con la versión instalada.
+2. Solo sigue si el CI de ese commit terminó en verde y, si está activada `biblioteca.verificarFirmas`, si el commit tiene firma válida.
+3. `git merge --ff-only` + `instalar_linux.sh --solo-codigo`.
+4. Si la instalación falla, vuelve al commit anterior y lo reinstala.
+
+El checkout tiene que estar en `main`. Logs del último arranque: `journalctl -b -u biblioteca-kiosko-actualizar`. Configuración opcional en `/etc/biblioteca-kiosko-actualizar.env` (`UPDATE_BRANCH`, `REQUIRE_CI`, `GITHUB_TOKEN`). `desinstalar_linux.sh` también la quita.
+
 ### Desinstalar
 
 ```bash

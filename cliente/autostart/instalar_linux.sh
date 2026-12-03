@@ -368,6 +368,13 @@ if [[ $SOLO_CODIGO -eq 0 ]]; then
             echo "Corré sin sudo, desde tu usuario: $SCRIPT_DIR/bloquear_sistema_linux.sh"
         fi
     fi
+
+    # Actualización automática desde main en cada arranque (antes del login,
+    # nunca con un estudiante usando la PC).
+    read -rp "¿Actualizar automáticamente desde main en cada arranque de la PC? (recomendado) [S/n]: " resp || resp=""
+    if [[ "${resp,,}" != "n" ]]; then
+        "$SCRIPT_DIR/instalar_autoactualizacion_linux.sh"
+    fi
 fi
 
 echo ""
